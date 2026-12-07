@@ -258,3 +258,43 @@ func TestCheckerWarmup(t *testing.T) {
 	rtest.Assert(t, len(wBackend.handlesToWarmup) > 0, "found no handles to warmup")
 	rtest.Equals(t, wBackend.handlesToWarmup, wBackend.handlesAwaited, "expected to wait for all cold handles")
 }
+
+// failingPackListBackend lists at most one pack file and then fails the
+// listing, simulating a connection that drops in the middle of List.
+type failingPackListBackend struct {
+	backend.Backend
+}
+
+func (b *failingPackListBackend) List(ctx context.Context, t backend.FileType, fn func(backend.FileInfo) error) error {
+	if t != backend.PackFile {
+		return b.Backend.List(ctx, t, fn)
+	}
+	listed := 0
+	err := b.Backend.List(ctx, t, func(fi backend.FileInfo) error {
+		if listed > 0 {
+			return errors.New("simulated list failure")
+		}
+		listed++
+		return fn(fi)
+	})
+	if err == nil {
+		err = errors.New("simulated list failure")
+	}
+	return err
+}
+
+// TestCheckerPacksListError verifies that a failed pack listing is reported
+// as such, and that the index is not compared against the incomplete listing.
+func TestCheckerPacksListError(t *testing.T) {
+	chkr := setupChecker(t, func(be backend.Backend) backend.Backend {
+		return &failingPackListBackend{Backend: be}
+	})
+
+	errs := collectErrors(context.TODO(), chkr.Packs)
+	rtest.Assert(t, len(errs) == 1, "expected exactly one error, got %d: %v", len(errs), errs)
+	rtest.Assert(t, strings.Contains(errs[0].Error(), "simulated list failure"),
+		"expected list error, got: %v", errs[0])
+
+	var packErr *ErrPackMetadata
+	rtest.Assert(t, !errors.As(errs[0], &packErr), "list failure must not produce ErrPackMetadata, got: %v", errs[0])
+}
