@@ -1,0 +1,13 @@
+Bugfix: Do not report a damaged repository when listing packs fails in `check`
+
+When listing the pack files of a repository failed during `check`, for
+example because the connection to an sftp server was lost, restic compared
+the index against the incomplete listing. It then reported nearly every
+pack file as missing and stated that the repository was damaged and must
+be repaired.
+
+Restic now reports the listing error and stops the check with a message
+that the check could not be completed, instead of reporting the repository
+as damaged.
+
+https://github.com/restic/restic/issues/NNNN

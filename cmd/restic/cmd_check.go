@@ -301,6 +301,7 @@ func runCheck(ctx context.Context, opts CheckOptions, gopts global.Options, args
 	}
 
 	orphanedPacks := 0
+	packListFailed := false
 	errChan := make(chan error)
 
 	printer.P("check all packs\n")
@@ -321,7 +322,9 @@ func runCheck(ctx context.Context, opts CheckOptions, gopts global.Options, args
 				printer.E("%v\n", err)
 			}
 		} else {
-			errorsFound = true
+			// Packs only returns other errors if the pack files could not
+			// be listed. That says nothing about the state of the repository.
+			packListFailed = true
 			printer.E("%v\n", err)
 		}
 	}
@@ -335,6 +338,21 @@ func runCheck(ctx context.Context, opts CheckOptions, gopts global.Options, args
 	}
 	if ctx.Err() != nil {
 		return summary, ctx.Err()
+	}
+
+	if packListFailed {
+		// The remaining checks would run against an incomplete view of the
+		// repository, so stop here instead of reporting misleading errors.
+		printRepairHints(printer, &summary, salvagePacks, nil)
+		msg := "The check could not be completed because listing the pack files failed."
+		if !errorsFound {
+			msg += " This does not mean that the repository is damaged."
+		}
+		printer.E("\n%s Please make sure that the repository is reachable and run `restic check` again.\n\n", msg)
+		if errorsFound {
+			return summary, errors.Fatal("repository contains errors, check could not be completed")
+		}
+		return summary, errors.Fatal("check could not be completed")
 	}
 
 	printer.P("check snapshots, trees and blobs\n")
@@ -406,6 +424,24 @@ func runCheck(ctx context.Context, opts CheckOptions, gopts global.Options, args
 		}
 	}
 
+	printRepairHints(printer, &summary, salvagePacks, brokenSnapshots)
+
+	if ctx.Err() != nil {
+		return summary, ctx.Err()
+	}
+
+	if errorsFound {
+		if len(salvagePacks) == 0 && len(brokenSnapshots) == 0 {
+			printer.E("\nThe repository is damaged and must be repaired. Please follow the troubleshooting guide at https://restic.readthedocs.io/en/stable/077_troubleshooting.html .\n\n")
+		}
+		return summary, errors.Fatal("repository contains errors")
+	}
+	printer.P("no errors were found\n")
+	return summary, nil
+}
+
+// printRepairHints prints the commands to remove damaged pack and snapshot files.
+func printRepairHints(printer restic.Printer, summary *checkSummary, salvagePacks restic.IDSet, brokenSnapshots []string) {
 	if len(salvagePacks) > 0 {
 		printer.E("\nThe repository contains damaged pack files. These damaged files must be removed to repair the repository. This can be done using the following commands. Please read the troubleshooting guide at https://restic.readthedocs.io/en/stable/077_troubleshooting.html first.\n\n")
 		for id := range salvagePacks {
@@ -420,19 +456,6 @@ func runCheck(ctx context.Context, opts CheckOptions, gopts global.Options, args
 		printer.E("restic repair snapshots --forget %s\n\n", strings.Join(brokenSnapshots, " "))
 		printer.E("Damaged snapshot files can be caused by backend problems, hardware problems or bugs in restic. Please open an issue at https://github.com/restic/restic/issues/new/choose for further troubleshooting!\n")
 	}
-
-	if ctx.Err() != nil {
-		return summary, ctx.Err()
-	}
-
-	if errorsFound {
-		if len(salvagePacks) == 0 && len(brokenSnapshots) == 0 {
-			printer.E("\nThe repository is damaged and must be repaired. Please follow the troubleshooting guide at https://restic.readthedocs.io/en/stable/077_troubleshooting.html .\n\n")
-		}
-		return summary, errors.Fatal("repository contains errors")
-	}
-	printer.P("no errors were found\n")
-	return summary, nil
 }
 
 func buildPacksFilter(opts CheckOptions, printer restic.Printer,

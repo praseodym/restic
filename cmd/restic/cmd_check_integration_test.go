@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/restic/restic/internal/backend"
+	"github.com/restic/restic/internal/errors"
 	"github.com/restic/restic/internal/global"
 	rtest "github.com/restic/restic/internal/test"
 )
@@ -99,4 +102,40 @@ func TestCheckWithSnaphotFilter(t *testing.T) {
 		hasOutput := strings.Contains(output, testCase.expectedOutput)
 		rtest.Assert(t, hasOutput, `expected to find substring %q, but did not find it`, testCase.expectedOutput)
 	}
+}
+
+// packListErrorBackend fails every attempt to list the pack files.
+type packListErrorBackend struct {
+	backend.Backend
+}
+
+func (b *packListErrorBackend) List(ctx context.Context, t backend.FileType, fn func(backend.FileInfo) error) error {
+	if t == backend.PackFile {
+		return errors.New("simulated list failure")
+	}
+	return b.Backend.List(ctx, t, fn)
+}
+
+func TestCheckPackListError(t *testing.T) {
+	env, cleanup := withTestEnvironment(t)
+	defer cleanup()
+
+	testSetupBackupData(t, env)
+	testRunBackup(t, "", []string{filepath.Join(env.testdata, "0", "0", "9")}, BackupOptions{}, env.gopts)
+
+	env.gopts.BackendTestHook = func(r backend.Backend) (backend.Backend, error) {
+		return &packListErrorBackend{r}, nil
+	}
+	stdout, stderr, err := testRunCheckOutput(t, env.gopts, false)
+	rtest.Assert(t, err != nil, "expected check to fail")
+	rtest.Assert(t, errors.IsFatal(err), "expected fatal error, got %v", err)
+	rtest.Equals(t, "Fatal: check could not be completed", err.Error())
+
+	rtest.Assert(t, strings.Contains(stderr, "simulated list failure"), "list error not reported:\n%s", stderr)
+	rtest.Assert(t, strings.Contains(stderr, "check could not be completed"), "missing incomplete notice:\n%s", stderr)
+	rtest.Assert(t, strings.Contains(stderr, "does not mean that the repository is damaged"), "missing reassurance:\n%s", stderr)
+	for _, unwanted := range []string{"does not exist", "is damaged and must be repaired", "restic repair"} {
+		rtest.Assert(t, !strings.Contains(stderr, unwanted), "unexpected %q in output:\n%s", unwanted, stderr)
+	}
+	rtest.Assert(t, !strings.Contains(stdout, "check snapshots, trees and blobs"), "check continued after list failure:\n%s", stdout)
 }
